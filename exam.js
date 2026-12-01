@@ -8,6 +8,8 @@ let clock = null;
 let currentQuestionIndex = 0;
 let resumeAppliedAttemptId = '';
 let showMissingQuestions = false;
+let reviewCompletionPending = false;
+const failedAnswerSaves = new Set();
 const serverClock = createSynchronizedClock();
 let pendingPersonalCode = '';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[char]));
@@ -77,7 +79,7 @@ async function joinRecognized() {
 
 async function confirmExamPrivacy(){const privacy=privacyPayload();if(!privacy)return;try{await api(`/final-exams/${encodeURIComponent(examCode)}/join`,{method:'POST',body:JSON.stringify(privacy)});await loadState()}catch(error){alert(error.message)}}
 
-function renderExamIntro(state){clearInterval(clock);resumeAppliedAttemptId='';showMissingQuestions=false;const instructions=state.exam.instructions||'Chaque choix est enregistré automatiquement. Vous pouvez revenir sur une question tant que le temps n’est pas écoulé.';shell(`<div class="login"><p class="eyebrow">Avant de commencer</p><h1>${esc(state.exam.title)}</h1><div class="card exam-intro-card"><p><b>${esc(state.exam.theme_name)} · ${esc(state.exam.group_name)}</b></p><p>${esc(instructions)}</p><ul><li>Durée : ${Number(state.exam.duration_minutes)} minutes.</li><li>Le chronomètre ne démarre qu’après avoir cliqué sur « Commencer l’examen ».</li><li>Une fois commencé, le temps continue de s’écouler même si vous fermez la page.</li><li>Vos réponses sont enregistrées au fur et à mesure.</li></ul><button id="startExamButton" class="button" type="button" onclick="startExam()">Commencer l’examen →</button></div></div>`)}
+function renderExamIntro(state){clearInterval(clock);resumeAppliedAttemptId='';showMissingQuestions=false;reviewCompletionPending=false;failedAnswerSaves.clear();const instructions=state.exam.instructions||'Chaque choix est enregistré automatiquement. Vous pouvez revenir sur une question tant que le temps n’est pas écoulé.';shell(`<div class="login"><p class="eyebrow">Avant de commencer</p><h1>${esc(state.exam.title)}</h1><div class="card exam-intro-card"><p><b>${esc(state.exam.theme_name)} · ${esc(state.exam.group_name)}</b></p><p>${esc(instructions)}</p><ul><li>Durée : ${Number(state.exam.duration_minutes)} minutes.</li><li>Le chronomètre ne démarre qu’après avoir cliqué sur « Commencer l’examen ».</li><li>Une fois commencé, le temps continue de s’écouler même si vous fermez la page.</li><li>Vos réponses sont enregistrées au fur et à mesure.</li></ul><button id="startExamButton" class="button" type="button" onclick="startExam()">Commencer l’examen →</button></div></div>`)}
 
 async function startExam(){const button=document.querySelector('#startExamButton');if(button){button.disabled=true;button.textContent='Démarrage…'}try{await api(`/final-exams/${encodeURIComponent(examCode)}/start`,{method:'POST',body:'{}'});await loadState()}catch(error){if(button){button.disabled=false;button.textContent='Commencer l’examen →'}alert(error.message)}}
 
@@ -128,6 +130,8 @@ function renderExam(state) {
   if(!questions.length){shell('<div class="login"><div class="notice">Cet examen ne contient aucune question.</div></div>');return}
 
   if(resumeAppliedAttemptId!==attempt.id){
+    reviewCompletionPending=false;
+    failedAnswerSaves.clear();
     currentQuestionIndex=resumeQuestionIndex(questions,attempt);
     resumeAppliedAttemptId=attempt.id;
   }
@@ -147,9 +151,28 @@ function startTimer(expiresAt) {
 }
 
 function selectedFor(questionId){return [...document.querySelectorAll(`[name="q-${questionId}"]:checked`)].map(input=>input.value)}
-function saveAnswer(questionId){const selected=selectedFor(questionId),question=(currentState?.questions||[]).find(item=>item.id===questionId);if(question)question.selected_option_ids=selected;const box=document.querySelector(`#save-${questionId}`);if(box)box.textContent='Enregistrement…';const answered=(currentState?.questions||[]).filter(item=>(item.selected_option_ids||[]).length).length,progress=document.querySelector('#answeredProgress');if(progress)progress.textContent=`${answered}/${currentState.questions.length} répondue(s)`;updateQuestionMap();saveQueue=saveQueue.catch(()=>undefined).then(()=>api(`/final-exams/${encodeURIComponent(examCode)}/answers`,{method:'PUT',body:JSON.stringify({question_id:questionId,option_ids:selected})})).then(()=>{const current=document.querySelector(`#save-${questionId}`);if(current)current.textContent='Réponse enregistrée ✓'}).catch(error=>{const current=document.querySelector(`#save-${questionId}`);if(current)current.textContent=error.message})}
+function saveAnswer(questionId){const selected=selectedFor(questionId),question=(currentState?.questions||[]).find(item=>item.id===questionId);if(question)question.selected_option_ids=selected;const box=document.querySelector(`#save-${questionId}`);if(box)box.textContent='Enregistrement…';const answered=(currentState?.questions||[]).filter(item=>(item.selected_option_ids||[]).length).length,progress=document.querySelector('#answeredProgress');if(progress)progress.textContent=`${answered}/${currentState.questions.length} répondue(s)`;updateQuestionMap();saveQueue=saveQueue.catch(()=>undefined).then(()=>api(`/final-exams/${encodeURIComponent(examCode)}/answers`,{method:'PUT',body:JSON.stringify({question_id:questionId,option_ids:selected})})).then(()=>{failedAnswerSaves.delete(questionId);const current=document.querySelector(`#save-${questionId}`);if(current)current.textContent='Réponse enregistrée ✓'}).catch(error=>{failedAnswerSaves.add(questionId);const current=document.querySelector(`#save-${questionId}`);if(current)current.textContent=error.message})}
 
-async function goToExamQuestion(direction){await goToExamQuestionIndex(currentQuestionIndex+direction)}
+async function waitForAnswerSaves(){let pending;do{pending=saveQueue;await pending.catch(()=>undefined)}while(pending!==saveQueue)}
+
+function offerReviewCompletion(){
+  if(document.querySelector('[data-exam-review-complete]'))return true;
+  const attempt=currentState?.attempt;
+  if(!reviewCompletionPending||failedAnswerSaves.size||missingQuestionIndexes().length||!attempt||attempt.submitted_at||serverClock.remainingSeconds(attempt.expires_at)<=0)return false;
+  reviewCompletionPending=false;
+  removeSubmitDialog();
+  document.body.insertAdjacentHTML('beforeend',`<div id="examSubmitDialog" data-exam-review-complete="true" class="exam-submit-overlay" role="dialog" aria-modal="true" aria-labelledby="examSubmitTitle"><div class="exam-submit-dialog card"><p class="eyebrow">Vérification avant envoi</p><h2 id="examSubmitTitle">Toutes les questions ont une réponse</h2><p>Souhaitez-vous terminer l’examen ou continuer à vérifier vos réponses ?</p><div class="exam-submit-actions"><button id="examReviewContinue" class="button secondary" type="button" onclick="continueExamReview()">Continuer</button><button class="button" type="button" onclick="confirmSubmitExam()">Terminer l’examen</button></div></div></div>`);
+  document.querySelector('#examReviewContinue')?.focus();
+  return true;
+}
+
+async function continueExamReview(){removeSubmitDialog();await goToExamQuestionIndex(currentQuestionIndex+1)}
+
+async function goToExamQuestion(direction){
+  if(document.querySelector('[data-exam-review-complete]'))return;
+  if(direction>0&&reviewCompletionPending){await waitForAnswerSaves();if(offerReviewCompletion())return}
+  await goToExamQuestionIndex(currentQuestionIndex+direction);
+}
 async function goToExamQuestionIndex(index){await saveQueue.catch(()=>undefined);currentQuestionIndex=Math.min(Math.max(0,index),(currentState?.questions||[]).length-1);renderExam(currentState);window.scrollTo({top:0,behavior:'smooth'})}
 
 function removeSubmitDialog(){document.querySelector('#examSubmitDialog')?.remove()}
@@ -158,12 +181,12 @@ function closeMissingDialog(index){removeSubmitDialog();if(Number.isInteger(inde
 
 async function confirmSubmitExam(){removeSubmitDialog();try{await saveQueue;await api(`/final-exams/${encodeURIComponent(examCode)}/submit`,{method:'POST',body:'{}'});showMissingQuestions=false;await loadState()}catch(error){alert(error.message)}}
 
-async function submitExam(event){event?.preventDefault?.();await saveQueue.catch(()=>undefined);const missing=missingQuestionIndexes(),attempt=currentState?.attempt;if(missing.length&&attempt&&serverClock.remainingSeconds(attempt.expires_at)>0){showMissingQuestions=true;renderExam(currentState);showMissingDialog(missing);return}const total=currentState?.questions?.length||0;if(!confirm(`Terminer définitivement l’examen ?\n\n${total} question(s) ont été vérifiées.`))return;await confirmSubmitExam()}
+async function submitExam(event){event?.preventDefault?.();await (reviewCompletionPending?waitForAnswerSaves():saveQueue.catch(()=>undefined));if(offerReviewCompletion())return;const missing=missingQuestionIndexes(),attempt=currentState?.attempt;if(missing.length&&attempt&&serverClock.remainingSeconds(attempt.expires_at)>0){showMissingQuestions=true;reviewCompletionPending=true;renderExam(currentState);showMissingDialog(missing);return}const total=currentState?.questions?.length||0;if(!confirm(`Terminer définitivement l’examen ?\n\n${total} question(s) ont été vérifiées.`))return;await confirmSubmitExam()}
 
-function renderResult(state){clearInterval(clock);resumeAppliedAttemptId='';showMissingQuestions=false;shell(`<div class="login center"><p class="eyebrow">Examen terminé</p><div class="card exam-result-card"><span class="exam-result-icon">✓</span><h1>Copie enregistrée</h1><p class="score-final">Votre note : <b>${Number(state.attempt.score_percent||0).toFixed(1).replace('.',',')} %</b><span>${Number(state.attempt.score_points||0)} point(s) obtenu(s)</span></p><p class="muted">Ce résultat sera intégré au score global selon le barème défini par l’instructeur.</p></div></div>`)}
+function renderResult(state){clearInterval(clock);resumeAppliedAttemptId='';showMissingQuestions=false;reviewCompletionPending=false;failedAnswerSaves.clear();document.querySelector('[data-exam-review-complete]')?.remove();shell(`<div class="login center"><p class="eyebrow">Examen terminé</p><div class="card exam-result-card"><span class="exam-result-icon">✓</span><h1>Copie enregistrée</h1><p class="score-final">Votre note : <b>${Number(state.attempt.score_percent||0).toFixed(1).replace('.',',')} %</b><span>${Number(state.attempt.score_points||0)} point(s) obtenu(s)</span></p><p class="muted">Ce résultat sera intégré au score global selon le barème défini par l’instructeur.</p></div></div>`)}
 
 async function loadState(){const requestStartedAt=serverClock.markRequest();try{const state=await api(`/final-exams/${encodeURIComponent(examCode)}/state`);if(state?.server_now)serverClock.sync(state.server_now,requestStartedAt);renderExam(state)}catch(error){if(error.status===401||error.status===404)return joinRecognized();shell(`<div class="login"><div class="notice">${esc(error.message)}</div></div>`)}}
 async function start(){if(!examCode){shell('<div class="login"><div class="notice">Lien d’examen incomplet.</div></div>');return}try{await loadState()}catch{accessChoice()}}
 
-Object.assign(window,{accessChoice,showKnown,showNew,joinKnown,joinNew,confirmExamPrivacy,startExam,saveAnswer,goToExamQuestion,goToExamQuestionIndex,submitExam,closeMissingDialog,confirmSubmitExam});
+Object.assign(window,{accessChoice,showKnown,showNew,joinKnown,joinNew,confirmExamPrivacy,startExam,saveAnswer,goToExamQuestion,goToExamQuestionIndex,submitExam,closeMissingDialog,confirmSubmitExam,continueExamReview});
 start();

@@ -1,14 +1,13 @@
 (() => {
-  let currentState = null;
-  let loading = false;
+  const loadingDetails = new WeakSet();
   let timer = null;
 
   const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({
     '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'
   }[char]));
 
-  function examIdFromDetail() {
-    const src = document.querySelector('#finalExamDetail .exam-detail .exam-qr img')?.getAttribute('src') || '';
+  function examIdFromDetail(detail) {
+    const src = detail.querySelector('.exam-detail .exam-qr img')?.getAttribute('src') || '';
     return src.match(/\/api\/final-exams\/([0-9a-f-]{36})\/qr/i)?.[1] || '';
   }
 
@@ -62,11 +61,9 @@
 
 
 
-  async function selectPresentationQuestion(questionId) {
-    const exam = currentState?.exam;
-    if (!exam) return;
+  async function selectPresentationQuestion(examId, questionId) {
     try {
-      await request(`/api/quality/final-exams/${encodeURIComponent(exam.id)}/presentation-question`, {
+      await request(`/api/quality/final-exams/${encodeURIComponent(examId)}/presentation-question`, {
         method:'PUT',
         body:JSON.stringify({ question_id:questionId || null })
       });
@@ -98,7 +95,7 @@
       }
       const active = exam.presentation_question_id === question.id;
       actions.innerHTML = `<button class="icon-button exam-aff-button ${active?'active':''}" type="button" data-exam-question-display="${question.id}" title="${active?'Revenir au QR code':'Afficher cette question sur PowerPoint'}" aria-label="Afficher sur PowerPoint">${active?'Aff ✓':'Aff'}</button>`;
-      actions.querySelector('[data-exam-question-display]')?.addEventListener('click', () => selectPresentationQuestion(active ? null : question.id));
+      actions.querySelector('[data-exam-question-display]')?.addEventListener('click', () => selectPresentationQuestion(exam.id, active ? null : question.id));
     });
 
     let qrButton = section.querySelector('[data-exam-return-qr="true"]');
@@ -113,37 +110,38 @@
         heading?.insertAdjacentElement('afterend', qrButton);
       }
       qrButton.disabled = !exam.presentation_question_id;
-      qrButton.onclick = () => selectPresentationQuestion(null);
+      qrButton.onclick = () => selectPresentationQuestion(exam.id, null);
     } else {
       qrButton?.remove();
     }
   }
 
-  function applyState(state) {
-    const detail = document.querySelector('#finalExamDetail');
+  function applyState(detail, state) {
     const summary = detail?.querySelector('.exam-detail');
-    if (!detail || !summary || !state?.exam) return;
+    if (!summary || !state?.exam || examIdFromDetail(detail) !== state.exam.id) return;
     injectShuffleControl(summary, state);
     injectQuestionActions(detail, state);
   }
 
-  async function refresh() {
-    const examId = examIdFromDetail();
-    if (!examId) {
-      currentState = null;
-      return;
-    }
-    if (loading) return;
-    loading = true;
+  async function refreshDetail(detail) {
+    const panel = detail.closest('.panel');
+    if (panel && !panel.classList.contains('active')) return;
+    const examId = examIdFromDetail(detail);
+    if (!examId || loadingDetails.has(detail)) return;
+    const summary = detail.querySelector('.exam-detail');
+    loadingDetails.add(detail);
     try {
       const state = await request(`/api/quality/final-exams/${encodeURIComponent(examId)}/feature-state`);
-      currentState = state;
-      applyState(state);
+      if (detail.isConnected && detail.querySelector('.exam-detail') === summary) applyState(detail, state);
     } catch (error) {
       console.warn('[exam-lot-features]', error);
     } finally {
-      loading = false;
+      loadingDetails.delete(detail);
     }
+  }
+
+  async function refresh() {
+    await Promise.all([...document.querySelectorAll('#finalExamDetail, #experienceExamDetail')].map(refreshDetail));
   }
 
   timer = window.setInterval(refresh, 1000);
