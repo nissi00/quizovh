@@ -16,7 +16,11 @@ const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&':'&am
 
 function shell(body) {
   const examLabel = currentState?.exam?.exam_type === 'experience' ? 'Examen Expérience' : 'Examen final';
-  app.innerHTML = `<div class="learner-shell animate-in"><header class="learner-header"><span class="learner-brand"><span class="logo brand-logo">TS<img src="/api/branding/logo" alt="Logo de l’organisme"></span><b>Formation</b></span><small>${examLabel}</small></header><main class="exam-main">${body}</main></div>`;
+  const learner = currentState?.learner;
+  const identity = learner
+    ? `<span class="exam-connected-as">Connecté·e en tant que <b>${esc(learner.first_name)} ${esc(learner.last_name)}</b></span>`
+    : `<small>${examLabel}</small>`;
+  app.innerHTML = `<div class="learner-shell animate-in"><header class="learner-header"><span class="learner-brand"><span class="logo brand-logo">TS<img src="/api/branding/logo" alt="Logo de l’organisme"></span><b>Formation</b></span>${identity}</header><main class="exam-main">${body}</main></div>`;
 }
 
 async function api(path, options = {}) {
