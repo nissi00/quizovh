@@ -1,4 +1,6 @@
 const sessionCode = (new URLSearchParams(location.search).get('session') || '').trim().toUpperCase();
+// Mettre à true pour réactiver le podium sur l’écran des stagiaires.
+const afficherPodiumStagiaire = false;
 let latest = null;
 let poller = null;
 const pseudoSavedKey = `ts-podium-saved:${sessionCode}`;
@@ -19,7 +21,7 @@ function removePodiumOverlay() {
 }
 
 function renderPodiumOverlay(state) {
-  if (!state?.podium_visible) return removePodiumOverlay();
+  if (!afficherPodiumStagiaire || !state?.podium_visible) return removePodiumOverlay();
   const shell = document.querySelector('.learner-shell') || document.body;
   let overlay = document.querySelector('#learnerPodiumOverlay');
   if (!overlay) {
