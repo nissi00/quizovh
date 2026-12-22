@@ -1109,7 +1109,10 @@ async function trainingGroupResults(groupId, user) {
         manual_override: override || null
       };
     });
-    const quizScore = groupQuizAverage(quiz_scores, performedQuizIds);
+    const individualQuizIds = new Set(
+      quiz_scores.filter(quiz => quiz.taken).map(quiz => quiz.quiz_id)
+    );
+    const quizScore = groupQuizAverage(quiz_scores, individualQuizIds);
     const examAttempt = latestRecord(examResult.rows.filter(item => item.user_id && profileIdSet.has(item.user_id)), ['submitted_at']);
     const examCalculatedScore = Number(examAttempt?.score_percent || 0);
     const examKey = examResult.rows[0]?.id ? `final_exam:${examResult.rows[0].id}` : null;
